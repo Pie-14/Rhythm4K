@@ -11,6 +11,8 @@ const autochart = require(path.join(__dirname, '..', 'www', 'js', 'autochart.js'
 globalThis.M4K = Object.assign({}, core, { autochart: autochart });
 require(path.join(__dirname, '..', 'www', 'js', 'audio.js'));
 require(path.join(__dirname, '..', 'www', 'js', 'demo.js'));
+require(path.join(__dirname, '..', 'www', 'js', 'starrating.js'));
+require(path.join(__dirname, '..', 'www', 'js', 'convert.js'));
 require(path.join(__dirname, '..', 'www', 'js', 'render.js'));
 require(path.join(__dirname, '..', 'www', 'js', 'app.js'));
 
@@ -43,7 +45,25 @@ function check(name, cond, extra) {
   check('谱面 4K', app.chart.keyCount === 4);
   check('生成了解码后的音频', !!app.audioBuffer && app.audioBuffer.duration > 20, app.audioBuffer && app.audioBuffer.duration);
   const statText = stub.el('readyStats').children.map(c => c.children[1].textContent);
-  check('准备页统计已填充', statText.length === 6, statText);
+    check('准备页统计已填充（含星级）', statText.length === 7, statText);
+    check('星级是估算值', /★/.test(statText.join(' ')), statText);
+
+  /* 多张谱面：列表渲染不能抛（之前有过 TDZ 的坑） */
+  {
+    const chartText = [
+      'osu file format v14', '', '[General]', 'Mode: 3', 'AudioFilename: a.mp3', '',
+      '[Metadata]', 'Title:Test', 'Version:Easy', '', '[Difficulty]', 'CircleSize:4', 'OverallDifficulty:5', '',
+      '[TimingPoints]', '0,300,4,2,0,60,1,0', '', '[HitObjects]', '64,192,1000,1,0,0:0:0:0:',
+    ].join('\n');
+    const f1 = new File([chartText], 'A [Easy].osu');
+    const f2 = new File([chartText], 'A [Hard].osu');
+    app.files.set('a [easy].osu', f1);
+    app.files.set('a [hard].osu', f2);
+    let threw = null;
+    try { window.__rhythm4kDebug.refreshChartList(); } catch (e) { threw = e; }
+    check('多张谱面列表不抛错', threw === null, threw && threw.message);
+    check('列表项有星级列', !stub.el('chartList').classList.contains('hidden'));
+  }
   check('键位显示 DFJK', statText.includes('D F J K'), statText);
 
   /* ---------- 3. 空格开始 ---------- */
@@ -127,9 +147,15 @@ function check(name, cond, extra) {
   /* ---------- 7. 重试 ---------- */
   stub.click('btnRetry');
   await stub.flush(50);
-  check('重试回到 playing', app.state === 'playing', app.state);
-  check('重试后分数归零', app.engine.stats.score === 0, app.engine.stats.score);
-  check('重试后音频重新开始', !!app.audio.source);
+  // 重试现在回「准备就绪」，由玩家决定改难度还是直接开始
+  check('重试回到准备页', app.state === 'ready', app.state);
+  check('重试后引擎清空等待重开', app.engine === null, app.engine ? 'engine 还在' : null);
+  check('重试后冻结帧清掉', app.frozenSong === null, app.frozenSong);
+  stub.click('btnStart');
+  await stub.flush(50);
+  check('从准备页再开始进入 playing', app.state === 'playing', app.state);
+  check('重开后分数归零', app.engine.stats.score === 0, app.engine.stats.score);
+  check('重开后音频重新开始', !!app.audio.source);
 
   /* ---------- 8. 设置持久化 ---------- */
   stub.el('setOffset').value = '120';
@@ -305,9 +331,14 @@ function check(name, cond, extra) {
     const before = app.settings.offset;
     stub.click('btnCalibApply');
     await stub.flush(20);
-    check('应用后偏移按 −偏差 调整', app.settings.offset === before - 40, {
+    // 新语义：偏移 = 实测偏差 − 设备延迟，且是绝对值（不累加上一次的设置）
+    const stubLatency = 15;   // dom-stub 的 outputLatency = 0.015s
+    check('应用后偏移 = 设备延迟 − 实测偏差', app.settings.offset === stubLatency - 40, {
       before, after: app.settings.offset, measured: c.result.offset,
     });
+    // 关键：调完之后「照着音乐打」应当几乎零偏差
+    const judged = M4K.songFromHeard(1000 + (c.result.offset - stubLatency), app.settings.offset) - 1000;
+    check('校准后按键判定回到 0 附近', Math.abs(judged) <= 2, judged);
     check('应用后回到准备页', app.state === 'ready', app.state);
 
     // ---- 自动演奏（试听模式）----
@@ -329,7 +360,42 @@ function check(name, cond, extra) {
     app.settings.autoPlay = false;
   }
 
-  console.log('');
+  /* 简单难度已下线（音符配额太少，全压在正拍上） */
+{
+  const html = require('fs').readFileSync(require('path').join(__dirname, '..', 'www', 'index.html'), 'utf8');
+  const appSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'www', 'js', 'app.js'), 'utf8');
+  check('index.html 不再提供简单难度', !/value="easy"/.test(html), (html.match(/value="easy"/g) || []).length);
+  check('app.js 有难度归一函数', /function normalizeDiff\(/.test(appSrc));
+}
+
+/* 判定偏移必须真的作用到「判定用的时钟」上（曾经只在 currentSong 里生效，主循环漏了） */
+{
+  const appSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'www', 'js', 'app.js'), 'utf8');
+  check('主循环只有一个谱面时钟',
+    /const clock = M4K\.songFromHeard\(app\.audio\.now\(\), app\.settings\.offset\);/.test(appSrc));
+  check('判定引擎吃 clock 时钟', /engine\.update\(clock\)/.test(appSrc));
+  check('按键时间走 same clock', /return lf\.song \+ \(timeStamp - lf\.perf\)/.test(appSrc));
+  check('画面时钟 = lastFrame.song',
+    /if \(app\.state === 'playing' && app\.lastFrame\) return app\.lastFrame\.song;/.test(appSrc));
+  check('视频/粒子用同一个时钟', /syncVideo\(clock\)/.test(appSrc));
+}
+
+/* 数值上：offset=60 时，判定时钟要比听到的位置慢 60ms */
+{
+  const heard = 5000;
+  check('offset=−60 → 谱面时钟 4940（提前）', M4K.songFromHeard(heard, -60) === 4940, M4K.songFromHeard(heard, -60));
+  check('offset=+60 → 谱面时钟 5060（推后）', M4K.songFromHeard(heard, 60) === 5060, M4K.songFromHeard(heard, 60));
+}
+
+/* BPM 覆盖只跟当前这首歌，换歌必须清空 */
+{
+  const appSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'www', 'js', 'app.js'), 'utf8');
+  check('BPM 覆盖不再是持久化设置', !/settings\.bpmOverride/.test(appSrc));
+  check('载入新歌时清零 BPM 覆盖', /app\.bpmOverride = 0;/.test(appSrc));
+  check('BPM 输入改动会重新生成', /regenerateAuto\(normalizeDiff\(diff\)\)/.test(appSrc));
+}
+
+console.log('');
   console.log((fail === 0 ? 'ALL PASS' : 'FAILED') + '  ' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail === 0 ? 0 : 1);
 })().catch(err => {

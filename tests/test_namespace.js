@@ -56,10 +56,16 @@ check('M4K 已被建立', !!globalThis.M4K);
 const appSrc = fs.readFileSync(path.join(root, 'www', 'js', 'app.js'), 'utf8');
 const used = new Set();
 const useRe = /M4K\.([A-Za-z_$][\w$]*)/g;
+
+// app.js 自己挂上去的（M4K.foo = ...）不算「库应该提供」，跳过
+const provided = new Set();
+const defRe = /M4K\.([A-Za-z_$][\w$]*)\s*=/g;
+while ((m = defRe.exec(appSrc))) provided.add(m[1]);
 while ((m = useRe.exec(appSrc))) used.add(m[1]);
 
 check('app.js 确实引用了 M4K 的成员', used.size > 0, used.size);
 for (const name of used) {
+  if (provided.has(name)) continue;
   check('M4K.' + name + ' 存在', globalThis.M4K[name] !== undefined, typeof globalThis.M4K[name]);
 }
 

@@ -17,7 +17,7 @@
     <section id="screen-menu" class="screen">
       <div class="card">
         <h1>Rhythm<span class="accent">4K</span></h1>
-        <p class="sub">4 轨下落式 · 普通音符 + 长条 · 兼容 osu!mania 谱面 · 也能从一首歌自动生成</p>
+        <p class="sub">给一首歌，生成能打的 4K 谱面</p>
 
         <div class="seg-row">
           <span class="seg-label">界面方向</span>
@@ -31,17 +31,15 @@
         <div id="drop" class="drop">
           <p class="drop-title">把 <b>.osz</b> / <b>.osu</b> 或整个曲目文件夹拖到这里</p>
           <p class="drop-sub">也可以直接选择</p>
+          <div class="btns online-entry">
+            <button id="btnOnline" class="btn btn-primary">在线搜索歌（网易云）</button>
+          </div>
           <div class="btns">
             <button id="btnFile" class="btn">选择 .osz / .osu</button>
             <button id="btnDir" class="btn">选择文件夹</button>
             <button id="btnDemo" class="btn btn-primary">内置示例曲</button>
           </div>
           <div class="btns auto-row">
-            <select id="autoDiffMenu" class="sel">
-              <option value="easy">简单</option>
-              <option value="normal" selected>普通</option>
-              <option value="hard">困难</option>
-            </select>
             <button id="btnAuto" class="btn">从音乐自动生成谱面</button>
           </div>
         </div>
@@ -49,11 +47,32 @@
         <div id="chartList" class="chart-list hidden"></div>
         <p id="menuMsg" class="msg"></p>
         <p class="hint">键位 <kbd>D</kbd><kbd>F</kbd><kbd>J</kbd><kbd>K</kbd> · <kbd>空格</kbd> 开始 · <kbd>Esc</kbd> 暂停 · <kbd>F11</kbd> 全屏</p>
-        <p class="ver">v0.4.0</p>
+        <div class="menu-foot">
+          <button id="btnSettings" class="btn btn-sm">设置</button>
+          <span class="ver">v0.5.0</span>
+        </div>
       </div>
     </section>
 
     <!-- ============ 准备开始 ============ -->
+    <!-- ============ 在线音乐（网易云） ============ -->
+    <section id="screen-online" class="screen hidden">
+      <div class="card online-card">
+        <p class="kicker">在线音乐</p>
+        <h2>搜一首歌，直接生成谱面</h2>
+        <form id="onlineForm" class="online-form">
+          <input id="onlineQuery" class="inp" type="search" placeholder="歌名 / 艺人，例如：晴天 钢琴版" autocomplete="off">
+          <button type="submit" class="btn btn-primary">搜索</button>
+        </form>
+        <div id="onlineQuick" class="btns online-quick"></div>
+        <p id="onlineStatus" class="msg"></p>
+        <div id="onlineResults" class="online-results"></div>
+        <div class="btns">
+          <button id="btnOnlineBack" class="btn">返回</button>
+        </div>
+      </div>
+    </section>
+
     <section id="screen-ready" class="screen hidden">
       <div class="card">
         <p class="kicker">准备就绪</p>
@@ -61,21 +80,22 @@
         <p id="readyMeta" class="sub">—</p>
         <dl id="readyStats" class="stats"></dl>
 
-        <div class="settings">
-          <label>音频偏移 <input id="setOffset" type="number" step="1" min="-500" max="500"> ms</label>
-          <label>音符下落时长 <input id="setScroll" type="number" step="50" min="300" max="1600"> ms</label>
-          <label>背景暗度 <input id="setDim" type="range" min="0" max="95"></label>
-          <label>音乐音量 <input id="setVolume" type="range" min="0" max="100"></label>
-          <label>音效音量 <input id="setSfx" type="range" min="0" max="200"></label>
-          <label class="chk"><input id="setAuto" type="checkbox"> 自动演奏（试听，每个音符带击打音）</label>
-          <button id="btnCalib" class="btn">延迟校准…</button>
+        <div class="btns" id="convertRow" style="display:none">
+          <button id="btnConvert" class="btn btn-primary">转成 4K 玩</button>
+          <button id="btnExport4k" class="btn">导出 .osz</button>
+          <span class="hint-inline" id="convertHint"></span>
         </div>
-        <p class="hint">音频偏移：音乐比谱面晚出现就调正，早出现调负；通常 0 附近。只影响声音，不动音符和判定。</p>
+
+        <div class="btns">
+          <button id="btnSettingsReady" class="btn">设置…</button>
+        </div>
+        <div class="btns">
+          <label class="chk"><input id="setAuto" type="checkbox"> 自动演奏（试听，每个音符带击打音）</label>
+        </div>
 
         <div id="autoRow" class="settings hidden">
           <label>自动谱面难度
             <select id="autoDiffReady" class="sel">
-              <option value="easy">简单</option>
               <option value="normal">普通</option>
               <option value="hard">困难</option>
             </select>
@@ -180,6 +200,26 @@
     });
   })();
 </script>
+
+  <!-- ============ 设置面板 ============ -->
+  <div id="settingsModal" class="modal hidden">
+    <div class="modal-card">
+      <h2>设置</h2>
+              <div class="settings">
+                <label>判定偏移 <input id="setOffset" type="number" step="1" min="-500" max="500"> ms</label>
+                <label>音符下落时长 <input id="setScroll" type="number" step="50" min="300" max="1600"> ms</label>
+                <label>背景暗度 <input id="setDim" type="range" min="0" max="95"></label>
+                <label>音乐音量 <input id="setVolume" type="range" min="0" max="100"></label>
+                <label>音效音量 <input id="setSfx" type="range" min="0" max="200"></label>
+                <button id="btnCalib" class="btn">延迟校准…</button>
+              </div>
+              <p class="hint">判定偏移：负值表示音乐比谱面晚到（蓝牙/大延迟设备），谱面会整体提前来抵消它。校准会自动填好。</p>
+      <div class="btns">
+        <button id="btnSettingsClose" class="btn btn-primary">关闭</button>
+      </div>
+    </div>
+  </div>
+
 <script src="js/core.js"></script>
 <script src="js/audio.js"></script>
 <script src="js/demo.js"></script>
@@ -188,6 +228,10 @@
 <script src="js/autochart.js"></script>
 <script src="js/flv.js"></script>
 <script src="js/render.js"></script>
+<script src="js/starrating.js"></script>
+<script src="js/convert.js"></script>
+  <script src="js/osz.js"></script>
+<script src="js/online.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

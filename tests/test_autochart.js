@@ -702,6 +702,17 @@ check('静音输入不崩', !!quietAnalysis && typeof quietAnalysis.bpm === 'num
 const quietChart = auto.generate(quietAnalysis, { difficulty: 'normal' });
 check('静音生成空谱面而不是报错', !quietChart || quietChart.notes.length === 0, quietChart && quietChart.notes.length);
 
+/* 小节相位要写进谱面，渲染层的「每小节喷发」靠它 */
+{
+  const an = auto.analyze(makeTrack(22050), 22050);
+  const ch = auto.generate(an, { difficulty: 'normal' });
+  check('谱面带 auto.downbeat', !!ch && ch.auto && typeof ch.auto.downbeat === 'number',
+    ch && ch.auto && ch.auto.downbeat);
+  check('downbeat 在 0..3', ch && ch.auto && ch.auto.downbeat >= 0 && ch.auto.downbeat <= 3,
+    ch && ch.auto && ch.auto.downbeat);
+  check('谱面带 auto.offset', ch && ch.auto && typeof ch.auto.offset === 'number');
+}
+
 console.log('');
 console.log((fail === 0 ? 'ALL PASS' : 'FAILED') + '  ' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail === 0 ? 0 : 1);

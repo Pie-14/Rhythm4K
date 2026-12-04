@@ -1,4 +1,4 @@
-:root {
+﻿:root {
   --bg: #05060a;
   --card: rgba(14, 17, 25, 0.94);
   --line: rgba(255, 255, 255, 0.09);
@@ -75,6 +75,9 @@ h2 { margin: 0 0 8px; font-size: 26px; font-weight: 650; }
 .drop-sub { margin: 0 0 18px; color: var(--muted); font-size: 12.5px; }
 
 .btns { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+/* 相邻两行按钮不要挤在一起 */
+.btns + .btns { margin-top: 10px; }
+#convertRow { margin-bottom: 12px; }
 .btns.col { flex-direction: column; margin-top: 16px; }
 .btns.col .btn { width: 100%; }
 
@@ -209,6 +212,7 @@ kbd {
   transition: transform 60ms linear, opacity 60ms linear;
   will-change: transform;
 }
+#calibInfo { white-space: pre-line; color: #cfe0f5; line-height: 1.6; }
 .calib-count { text-align: center; margin: 4px 0 16px; font-family: Consolas, monospace; color: #9fb2cc; }
 
 .sel {
@@ -299,3 +303,83 @@ html, body { overflow-x: hidden; }
   max-height: 3.2em;
   overflow: hidden;
 }
+
+
+/* 设置弹窗 */
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(2, 4, 10, 0.72);
+  backdrop-filter: blur(2px);
+  padding: 24px;
+  pointer-events: auto;
+}
+.modal-card {
+  width: min(760px, 94vw);
+  max-height: 88vh;
+  overflow: auto;
+  padding: 22px 24px;
+  border-radius: 16px;
+  background: rgba(14, 18, 30, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.6);
+}
+.modal-card h2 {
+  margin: 0 0 14px;
+  font-size: 22px;
+  font-weight: 700;
+}
+.modal-card .btns { margin-top: 16px; }
+
+/* 菜单底部：设置按钮 + 版本号 */
+.menu-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+}
+.menu-foot .ver { margin: 0; }
+.btn-sm { padding: 7px 16px; font-size: 13px; }
+
+
+/* ---------------- 在线音乐（网易云） ---------------- */
+.online-card { width: min(860px, 94vw); }
+.online-form { display: flex; gap: 10px; margin: 12px 0 10px; }
+.online-form .inp {
+  flex: 1 1 auto; min-width: 0;
+  padding: 11px 14px; border-radius: 10px;
+  border: 1px solid #2b3648; background: #141a26; color: #e8eef9;
+  font-size: 15px; outline: none;
+}
+.online-form .inp:focus { border-color: var(--accent); }
+.online-quick { justify-content: flex-start; margin-bottom: 6px; }
+.online-results { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 14px; max-height: 56vh; overflow: auto; }
+.online-row {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 12px; border-radius: 10px;
+  background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.05);
+}
+.online-row:hover { background: rgba(255,255,255,0.06); }
+.online-cover {
+  width: 44px; height: 44px; flex: 0 0 auto;
+  border-radius: 8px; object-fit: cover;
+  background: rgba(255,255,255,0.06);
+}
+.online-main { flex: 1 1 auto; min-width: 0; }
+.online-title { font-size: 15px; color: #eef3fb; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.online-sub { font-size: 12.5px; color: #8fa1bb; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.online-meta { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.online-dur { font-size: 12.5px; color: #7f8ea8; font-variant-numeric: tabular-nums; }
+.tag { font-size: 11px; padding: 2px 6px; border-radius: 6px; }
+.tag-ok { color: #79d18b; background: rgba(72,187,102,0.12); }
+.tag-preview { color: #e6b566; background: rgba(230,181,102,0.12); }
+.tag-no { color: #ff8f8f; background: rgba(255,143,143,0.12); }
+.tag-check { color: #7f8ea8; background: rgba(255,255,255,0.05); }
+.tag-free { color: #79d18b; background: rgba(72,187,102,0.12); }
+.tag-vip { color: #e6b566; background: rgba(230,181,102,0.12); }
+.msg.err { color: #ff8f8f; }

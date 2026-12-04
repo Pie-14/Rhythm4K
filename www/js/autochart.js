@@ -1187,6 +1187,7 @@
       auto: {
         bpm: Math.round(analysis.bpm * 10) / 10,
         offset: Math.round(offset),
+        downbeat: analysis.downbeat || 0,   // grid 里哪一拍是小节第一拍（0..3）
         difficulty: opts.difficulty || 'normal',
         version: ANALYZER_VERSION,
       },
@@ -1949,9 +1950,14 @@
     L.push('SliderTickRate:1');
     L.push('');
     L.push('[Events]');
-    L.push('//Background and Video events');
-    L.push('//Break Periods');
-    L.push('//Storyboard Layer 0 (Background)');
+    // 有原始 [Events] 就原样写回：视频、内联故事板都在里面
+    const evLines = opts.eventLines || chart.eventLines || [];
+    if (evLines.length) {
+      for (let i2 = 0; i2 < evLines.length; i2++) L.push(evLines[i2]);
+    } else {
+      if (chart.background) L.push('0,0,"' + chart.background + '",0,0');
+      if (chart.video) L.push('Video,0,"' + chart.video + '"');
+    }
     L.push('');
     L.push('[TimingPoints]');
     L.push(Math.round(offset) + ',' + (Math.round(beatMs * 1000) / 1000) + ',4,2,0,100,1,0');

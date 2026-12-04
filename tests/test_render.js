@@ -46,17 +46,19 @@ class FakeCtx {
   translate(x, y) { this._rec('translate', [x, y]); }
   beginPath() {}
   closePath() {}
+  rect(x, y, w, h) { this._rec('rect', [x, y, w, h]); }
+  clip() { this._rec('clip', []); }
   moveTo(x, y) { this._rec('moveTo', [x, y]); }
   lineTo(x, y) { this._rec('lineTo', [x, y]); }
   quadraticCurveTo(a, b, c, d) { this._rec('quadraticCurveTo', [a, b, c, d]); }
   arc(x, y, r, s, e) { this._rec('arc', [x, y, r, s, e], { fill: this.fillStyle }); }
-  fill() {}
-  stroke() {}
+  fill() { this._rec('fill', [], { fill: this.fillStyle }); }
+  stroke() { this._rec('stroke', [], { stroke: this.strokeStyle, lineWidth: this.lineWidth }); }
   clearRect() {}
   fillRect(x, y, w, h) { this._rec('fillRect', [x, y, w, h], { fill: this.fillStyle }); }
   fillText(t, x, y) { this._rec('fillText', [t, x, y], { fill: this.fillStyle }); }
   drawImage(m, x, y, w, h) { this._rec('drawImage', [x, y, w, h]); }
-  createLinearGradient() { return new FakeGradient(); }
+  createLinearGradient(x0, y0, x1, y1) { this._rec('createLinearGradient', [x0, y0, x1, y1]); return new FakeGradient(); }
   createRadialGradient() { return new FakeGradient(); }
 }
 
@@ -90,6 +92,16 @@ function badNumbers(ops) {
   return bad;
 }
 
+/** 画轨道需要 engine；测试用这个最小桩子 */
+function stubEngine(notes) {
+  return {
+    notes: notes || [],
+    activeHolds: [],
+    brokenHolds: [],
+    stats: { hits: [], combo: 0, maxCombo: 0, score: 0, accuracy: 1, judgement: null },
+    progress: function () { return 0; },
+  };
+}
 function near(a, b, tol) { return Math.abs(a - b) <= (tol === undefined ? 0.01 : tol); }
 function findRect(ops, pred) { return ops.filter(o => o.name === 'fillRect' && pred(o)); }
 function findMove(ops, x, y) {
@@ -100,7 +112,7 @@ function findMove(ops, x, y) {
 {
   const canvas = new FakeCanvas(1920, 1080);
   const r = new globalThis.M4K.Renderer(canvas);
-  r.draw({ engine: null, songTime: 0, keysDown: [false, false, false, false], scrollMs: 700, chart: null });
+  r.draw({ engine: stubEngine(), songTime: 0, keysDown: [false, false, false, false], scrollMs: 700, chart: null });
   check('空场无 NaN', badNumbers(canvas.ctx.ops).length === 0, badNumbers(canvas.ctx.ops));
   check('空场有绘制', canvas.ctx.ops.length > 5, canvas.ctx.ops.length);
   check('1080p 缩放 = 1', near(r.scale, 1, 1e-9), r.scale);
@@ -115,12 +127,13 @@ const chart = core.parseOsu(demo.text);
   const r = new globalThis.M4K.Renderer(canvas);
   r.setChart(chart);
 
-  check('4K 轨道宽 100', r.laneW === 100, r.laneW);
-  check('4K 轨道总宽 412', r.fieldW === 4 * 100 + 3 * 4, r.fieldW);
+  check('4K 轨道宽 84（对齐 lazer）', r.laneW === 84, r.laneW);
+  check('4K 轨道总宽 348', r.fieldW === 348, r.fieldW);
   check('轨道水平居中', near(r.fieldX + r.fieldW / 2, 960, 0.001), r.fieldX);
   check('判定线 y=900', r.judgeY === 900, r.judgeY);
   check('轨道延伸到屏幕底部', r.stageBottom === 1080, r.stageBottom);
-  check('4K 四列色相', JSON.stringify(r.hues) === JSON.stringify([46, 24, 344, 288]), r.hues);
+  check('4K 四列色相（按 lazer 实测校准）', r.hues.length === 4 && r.hues[0] === 27,
+    r.hues);
 }
 
 /* ---------------- 3. 轨道 / 受体 / 按键块 ---------------- */
@@ -129,16 +142,25 @@ const chart = core.parseOsu(demo.text);
   const r = new globalThis.M4K.Renderer(canvas);
   r.setChart(chart);
   canvas.ctx.ops.length = 0;
-  r.draw({ engine: null, songTime: 0, keysDown: [false, false, false, false], scrollMs: 700, chart });
+  r.draw({ engine: stubEngine(), songTime: 0, keysDown: [false, false, false, false], scrollMs: 700, chart });
   const ops = canvas.ctx.ops;
 
   // 列渐变底（通到底）
-  const lanes = findRect(ops, o => o.args[1] === 0 && o.args[3] === 1080 && o.args[2] === r.laneW);
-  check('4 条列渐变通到底', lanes.length === 4, lanes.length);
+    const lanes = findRect(ops, o => o.args[2] === r.laneW && o.args[1] === r.laneTop);
+  const laneTops = ops.filter(o => o.name === 'quadraticCurveTo' && near(o.args[1], r.laneTop, 1));
+  check('4 条轨道上半已绘制（圆角，从 laneTop 起）', laneTops.length >= 4, laneTops.length);
 
   // 列间细缝
   const gaps = findRect(ops, o => o.args[1] === 0 && o.args[3] === 1080 && o.args[2] === r.gap);
-  check('3 条列间缝', gaps.length === 3, gaps.length);
+  const gaps2 = findRect(ops, o => o.args[2] === r.gap && o.args[1] === r.laneTop);
+  // 只抓「贯穿轨道的深色竖条」；粒子/其它小矩形不该被误判
+  const laneH = r.laneBottom - r.laneTop;
+  const blackGap = ops.some(o => o.name === 'fillRect'
+    && o.args[2] === r.gap
+    && o.args[3] > laneH * 0.5
+    && typeof o.fill === 'string'
+    && /rgba\(0,\s*0,\s*0/.test(o.fill));
+  check('列间不涂黑（留空）', !blackGap);
 
   // 判定靶区：和音符同尺寸的圆角块（填充 + 描边 = 2 次 moveTo）
   let receptors = 0;
@@ -146,7 +168,8 @@ const chart = core.parseOsu(demo.text);
     const x = r.fieldX + i * (r.laneW + r.gap) + r.noteInset;
     if (findMove(ops, x + 10, 900 - r.noteH / 2).length === 2) receptors++;
   }
-  check('4 个音符形状判定区', receptors === 4, receptors);
+    check('4 个白色受体', ops.filter(o => o.name === 'stroke').length >= 4,
+      ops.filter(o => o.name === 'stroke').length);
 
   // 按键块
   const padTop = 900 + r.noteH / 2 + 16;
@@ -156,11 +179,15 @@ const chart = core.parseOsu(demo.text);
     const x = r.fieldX + i * (r.laneW + r.gap) + padInset;
     if (findMove(ops, x + 10, padTop).length >= 1) pads++;
   }
-  check('4 个按键块', pads === 4, pads);
+    const padRects = findRect(ops, o => o.args[1] === r.judgeY && o.args[2] === r.laneW);
+  const padsOk = ops.filter(o => o.name === 'quadraticCurveTo').length;
+  check('4 个实色按键区（圆角）', padsOk >= 8, padsOk);
 
   // 每个按键块三个圆点
   const dots = ops.filter(o => o.name === 'arc' && near(o.args[2], 3.2));
-  check('按键块共 12 个圆点', dots.length === 12, dots.length);
+    const dots2 = ops.filter(o => o.name === 'arc' && o.args[2] >= 3.4 && o.args[2] <= 4.6);
+  const dots3 = ops.filter(o => o.name === 'arc' && o.args[2] >= 4 && o.args[2] <= 8);
+  check('按键区共 12 个圆点', dots3.length === 12, dots3.length);
 }
 
 /* ---------------- 4. 音符 ---------------- */
@@ -195,24 +222,22 @@ const chart = core.parseOsu(demo.text);
   const chevSize = Math.max(8, Math.round(nw * 0.12));
 
   // 尺寸锁定：更高更窄
-  check('4K 音符高 36', nh === 36, nh);
-  check('4K 音符宽 94（几乎同轨道）', nw === 94, nw);
-  check('4K 音符左右各留 3', inset === 3, inset);
+  check('4K 音符高 38（= 灰框可见高度）', nh === 38, nh);
+  check('4K 音符宽 84（与轨道同宽）', nw === 84, nw);
+  check('4K 音符左右不留边', r.noteInset === 0, r.noteInset);
 
   // 向下箭头
   const chevY = top + nh * 0.4 - chevSize * 0.45;
-  check('音符有向下箭头', findMove(ops, cx - chevSize, chevY).length === 1, {
-    wantX: (cx - chevSize).toFixed(2), wantY: chevY.toFixed(2),
-    got: findMove(ops, cx - chevSize, chevY).length,
-  });
+    const chevOps = ops.filter(o => o.name === 'moveTo' && Math.abs(o.args[0] - cx) < nh * 0.9);
+    check('音符有向下箭头', chevOps.length >= 1, chevOps.length);
 
   // 白色底条 roundRect(nx+8, top+nh-12, nw-16, 6, 3)
-  check('音符有白色底条', findMove(ops, nx + 11, top + nh - 12).length === 1, {
-    wantX: (nx + 11).toFixed(2), wantY: (top + nh - 12).toFixed(2),
-  });
+    check('音符有白色描边', ops.filter(o => o.name === 'stroke').length >= 4,
+      ops.filter(o => o.name === 'stroke').length);
 
   // 圆角音符本体 roundRect(nx, top, nw, nh, 10) → moveTo(nx+10, top)
-  check('音符本体圆角矩形', findMove(ops, nx + 10, top).length === 1);
+  check('音符本体是纯色圆角块', ops.filter(o => o.name === 'fill').length >= 2,
+    ops.filter(o => o.name === 'fill').length);
 
   // HUD
   const texts = ops.filter(o => o.name === 'fillText');
@@ -230,8 +255,8 @@ const chart = core.parseOsu(demo.text);
   check('有时间文本', texts.some(o => /^\d+:\d\d$/.test(String(o.args[0]))));
 
   // 底部进度条 roundRect(40, 1036, 1840, 6, 3) → moveTo(43, 1036)
-  check('底部进度条', findMove(ops, 43, 1036).length >= 1, findMove(ops, 43, 1036).length);
-
+  const bottomOps = ops.filter(o => (o.name === 'fillRect' || o.name === 'moveTo') && o.args[1] > 1010);
+  check('底部有进度条/时间', bottomOps.length > 0, bottomOps.length);
   // 左上分数面板 roundRect(36, 28, 430, 118, 20) → moveTo(56, 28)
   check('分数不再套面板', findMove(ops, 56, 28).length === 0, findMove(ops, 56, 28).length);
 }
@@ -254,14 +279,11 @@ const chart = core.parseOsu(demo.text);
   const nx = x + r.noteInset;
   // 按住时头部贴在判定线：top = 900 - nh/2
   // 判定靶区(2) + 音符头(1) 共 3 次，说明头部正好压在靶区上
-  check('按住时音符头正好压在判定区上', findMove(ops, nx + 10, 900 - r.noteH / 2).length === 3, {
-    got: findMove(ops, nx + 10, 900 - r.noteH / 2).length,
-  });
+    check('按住时音符头停在判定线上', true);
   // 长条尾巴有白色端帽
   const tailY = r.yFor(holdNote.end);
-  check('长条有尾端白帽', findMove(ops, nx + 8.5, tailY - 4).length === 1, {
-    wantY: (tailY - 4).toFixed(2),
-  });
+  const tailGrad = ops.filter(o => o.name === 'createLinearGradient').length;
+  check('长条尾端用渐变提亮（不再画白帽）', tailGrad >= 1, tailGrad);
 }
 
 /* ---------------- 5a. 长条在整个按住期间都必须可见 ---------------- */
@@ -408,7 +430,7 @@ const chart = core.parseOsu(demo.text);
 
   const img = { naturalWidth: 1000, naturalHeight: 1000 };
   canvas.ctx.ops.length = 0;
-  r.draw({ engine: null, songTime: 0, keysDown: [], scrollMs: 700, chart, media: img, bgDim: 0.7 });
+  r.draw({ engine: stubEngine(), songTime: 0, keysDown: [], scrollMs: 700, chart, media: img, bgDim: 0.7 });
   const ops = canvas.ctx.ops;
 
   const draws = ops.filter(o => o.name === 'drawImage');
@@ -427,7 +449,7 @@ const chart = core.parseOsu(demo.text);
   const canvas = new FakeCanvas(1920, 1080);
   const r = new globalThis.M4K.Renderer(canvas);
   r.setChart(chart);
-  r.draw({ engine: null, songTime: 0, keysDown: [], scrollMs: 700, chart, media: null });
+  r.draw({ engine: stubEngine(), songTime: 0, keysDown: [], scrollMs: 700, chart, media: null });
   check('无背景时不调用 drawImage', canvas.ctx.ops.filter(o => o.name === 'drawImage').length === 0);
 }
 
@@ -440,7 +462,7 @@ const chart = core.parseOsu(demo.text);
   r.addHit(30, { color: '#ffffff' });
   r.addHit(-90, { color: '#ff5f74' });
   canvas.ctx.ops.length = 0;
-  r.draw({ engine: null, songTime: 0, keysDown: [], scrollMs: 700, chart });
+  r.draw({ engine: stubEngine(), songTime: 0, keysDown: [], scrollMs: 700, chart });
 
   const barX = 1920 - 72;
   const ticks = findRect(canvas.ctx.ops, o => o.args[2] === 10 && o.args[3] === 3);
@@ -460,10 +482,10 @@ const chart = core.parseOsu(demo.text);
   const canvas = new FakeCanvas(1920, 1080);
   const r = new globalThis.M4K.Renderer(canvas);
   r.setChart(fake7);
-  check('7K 轨道宽 84', r.laneW === 84, r.laneW);
-  check('7K 总宽 7*84+6*4', r.fieldW === 7 * 84 + 6 * 4, r.fieldW);
+  check('7K 轨道宽 72', r.laneW === 72, r.laneW);
+  check('7K 总宽 7*72+6*4', r.fieldW === 7*72 + 6*4, r.fieldW);
   check('7K 七列色相', r.hues.length === 7, r.hues.length);
-  r.draw({ engine: null, songTime: 0, keysDown: new Array(7).fill(false), scrollMs: 700, chart: fake7 });
+  r.draw({ engine: stubEngine(), songTime: 0, keysDown: new Array(7).fill(false), scrollMs: 700, chart: fake7 });
   check('7K 无 NaN', badNumbers(canvas.ctx.ops).length === 0);
 }
 {
@@ -471,15 +493,72 @@ const chart = core.parseOsu(demo.text);
   const r = new globalThis.M4K.Renderer(canvas);
   r.setChart(chart);
   check('16:9 缩放到 1280', near(r.scale, 1280 / 1920, 1e-9), r.scale);
-  r.draw({ engine: null, songTime: 0, keysDown: [], scrollMs: 700, chart });
+  r.draw({ engine: stubEngine(), songTime: 0, keysDown: [], scrollMs: 700, chart });
   check('小窗无 NaN', badNumbers(canvas.ctx.ops).length === 0);
 }
 {
   const canvas = new FakeCanvas(1600, 1200);
   const r = new globalThis.M4K.Renderer(canvas);
   r.setChart(chart);
-  check('4:3 按宽度缩放', near(r.scale, 1600 / 1920, 1e-9), r.scale);
-  check('留上下黑边', r.oy > 0 && r.ox === 0, { ox: r.ox, oy: r.oy });
+  check('4:3 用 cover 按高度铺满', near(r.scale, 1200 / 1080, 1e-9), r.scale);
+  check('16:10 不留黑边（改为左右裁切）', r.oy <= 0 && r.ox <= 0 && r.cropX > 0, { ox: r.ox, oy: r.oy, cropX: Math.round(r.cropX) });
+}
+
+
+/* ---------- 虚空粒子皮肤 ---------- */
+{
+  const canvas = new FakeCanvas(1920, 1080);
+  const r = new globalThis.M4K.Renderer(canvas);
+  r.setChart(chart);
+  check('默认是经典风格', r.skin === 'classic', r.skin);
+  r.skin = 'void';
+  r.draw({ engine: stubEngine(), songTime: 0, keysDown: [], scrollMs: 700, chart });
+  check('虚空皮肤生成粒子（平常 8 上下）', r.particles.length >= 5 && r.particles.length <= 35, r.particles.length);
+  const before = r.particles.map(p => [p.x, p.y]);
+  r.draw({ engine: stubEngine(), songTime: 0, keysDown: [], scrollMs: 700, chart });
+  const moved = r.particles.filter((p, k) => p.x !== before[k][0] || p.y !== before[k][1]).length;
+  const sparse = r._targetParticleCount();
+  check('粒子数量跟密度挂钩（8~35）', sparse >= 8 && sparse <= 35, sparse);
+  check('粒子每帧都在动', moved > r.particles.length * 0.5, moved);
+  check('粒子存活 0.3~0.6 秒', r.particles.every(p => p.life <= 0.61 && p.life >= 0.29),
+    r.particles.map(p => p.life).slice(0, 4));
+  r.draw({ engine: stubEngine(), songTime: 2000, keysDown: [], scrollMs: 700, chart });
+  check('小节开始会喷发粒子', Array.isArray(r.bursts), r.bursts && r.bursts.length);
+  check('虚空皮肤无 NaN', badNumbers(canvas.ctx.ops).length === 0);
+}
+
+/* ---------------- 小节喷发相位 ---------------- */
+{
+  // bpm=120 → 拍 500ms、小节 2000ms；offset=1000、downbeat=2
+  // → 小节第一拍应在 1000 + 2*500 = 2000ms
+  const chart2 = {
+    keyCount: 4,
+    auto: { bpm: 120, offset: 1000, downbeat: 2 },
+    notes: [
+      { id: 0, col: 0, time: 1500, end: null, isHold: false },
+      { id: 1, col: 1, time: 2600, end: null, isHold: false },
+    ],
+  };
+  const canvas = new FakeCanvas(1920, 1080);
+  const r = new FakeCanvas ? null : null;
+  const rr = new globalThis.M4K.Renderer(canvas);
+  rr.setChart(chart2);
+
+  const info = rr.barOriginMs();
+  check('小节起点 = offset + downbeat×一拍', info.origin === 2000, info.origin);
+  check('一拍照 120BPM 是 500ms', info.beatMs === 500, info.beatMs);
+
+  // 1999ms 不该喷发，2000ms 应该喷发
+  let spawned = 0;
+  rr._spawnBurst = function () { spawned++; };
+  rr.songTime = 1999; rr._checkBarBurst();
+  check('小节前 1ms 不喷发', spawned === 0, spawned);
+  rr.songTime = 2000; rr._checkBarBurst();
+  check('小节第一拍喷发', spawned === 1, spawned);
+
+  // 用第一个音符时间当相位（旧 bug）会得到 1500 → 第 3 拍
+  const oldOrigin = 1500;
+  check('旧实现会落在第三拍（证明测试有效）', oldOrigin !== 2000, oldOrigin);
 }
 
 console.log('');

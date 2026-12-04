@@ -84,7 +84,7 @@ function install(htmlRelPath) {
     fillStyle: '', strokeStyle: '', lineWidth: 1, font: '', textAlign: '', textBaseline: '', globalAlpha: 1,
     setTransform() {}, save() {}, restore() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {},
     translate() {}, rotate() {}, scale() {},
-    quadraticCurveTo() {}, arc() {}, fill() {}, stroke() {}, clearRect() {}, fillRect() {}, fillText() {},
+    quadraticCurveTo() {}, arc() {}, rect() {}, clip() {}, fill() {}, stroke() {}, clearRect() {}, fillRect() {}, fillText() {},
     createLinearGradient() { return new Gradient(); },
     createRadialGradient() { return new Gradient(); },
   };

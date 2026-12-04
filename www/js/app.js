@@ -9,9 +9,9 @@
 
   const STORE_KEY = 'rhythm4k.settings.v2';
   // 设置结构版本：改了「判定偏移」的语义就要 +1，老存档里算坏的值会被清掉
-  const SETTINGS_VERSION = 3;
-  const DEFAULTS = { offset: 0, scroll: 700, volume: 85, dim: 55, orientation: 'auto', autoPlay: false, sfxVolume: 130, bpmOverride: 0, useLocalBeats: false, beatServer: 'http://127.0.0.1:8737' };
-  const SCREENS = ['menu', 'ready', 'pause', 'results', 'loading', 'calib'];
+  const SETTINGS_VERSION = 5;
+const DEFAULTS = { offset: 0, scroll: 700, volume: 85, dim: 55, orientation: 'auto', autoPlay: false, sfxVolume: 130, skin: 'classic', useLocalBeats: false,  beatServer: 'http://127.0.0.1:8737' };
+  const SCREENS = ['menu', 'ready', 'pause', 'results', 'loading', 'calib', 'online'];
 
   const app = {
     state: 'menu',
@@ -24,6 +24,7 @@
     media: { image: null, video: null, url: null },
     autoAnalysis: null,
     autoName: '',
+    bpmOverride: 0,   // 只作用于当前这首歌，不进设置、换歌即清
     keysDown: [],
     keyCodes: ['KeyD', 'KeyF', 'KeyJ', 'KeyK'],
     lastFrame: null,
@@ -43,13 +44,14 @@
     } catch (err) {
       return Object.assign({}, DEFAULTS);
     }
-    // v3 之前：校准公式是「旧值 - 偏差」，多次校准会累积成 -450 这种离谱值。
-    // 而且那时候偏移同时挪音符和判定，玩家靠视觉补偿了；现在只作用于判定，
-    // 留着这个坏值会让所有按键都判早半拍（全 MISS）。所以直接清零。
-    if ((s.settingsVersion || 1) < 3) {
+    // v5：偏移符号改成「负值 = 音乐晚到」，旧存档里的同名字段含义完全不同，
+    // 留着会让整片音符判早/判晚（表现为全 MISS）。所以每次语义变更都清零。
+    if ((s.settingsVersion || 1) < 5) {
       s.offset = 0;
-      s.settingsVersion = 3;
+      s.settingsVersion = 5;
     }
+    // 兜底：偏移不该超过 ±300，非法值直接清零（防止旧 bug 写进去的怪值）
+    if (!isFinite(s.offset) || Math.abs(s.offset) > 300) s.offset = 0;
     s.settingsVersion = SETTINGS_VERSION;
     return s;
   }
@@ -85,6 +87,11 @@
   /* ------------------------------------------------------------------ *
    * 键位布局
    * ------------------------------------------------------------------ */
+  /** 简单难度已下线（配额太少导致全压在正拍上），老存档里的 easy 统一按 normal 处理 */
+  function normalizeDiff(v) {
+    return v === 'hard' ? 'hard' : 'normal';
+  }
+
   function keyCodesFor(keyCount) {
     switch (keyCount) {
       case 4: return ['KeyD', 'KeyF', 'KeyJ', 'KeyK'];
@@ -120,6 +127,7 @@
   }
 
   async function onFilesReady() {
+    app.oszEntries = [];   // 新的一批文件：原始包条目重新记录
     const oszList = [];
     app.files.forEach(function (f, k) {
       if (k.endsWith('.osz')) oszList.push([k, f]);
@@ -135,8 +143,11 @@
         for (let j = 0; j < entries.length; j++) {
           const name = entries[j][0].split(/[\\/]/).pop();
           if (!name) continue;
-          if (!/\.(osu|mp3|ogg|wav|m4a|jpg|jpeg|png|bmp|gif|mp4|webm|m4v|mov|mkv|ogv|avi|flv)$/i.test(name)) continue;
+          if (!/\.(osu|osb|mp3|ogg|wav|m4a|jpg|jpeg|png|bmp|gif|mp4|webm|m4v|mov|mkv|ogv|avi|flv)$/i.test(name)) continue;
           app.files.set(name.toLowerCase(), new File([entries[j][1]], name));
+          // 记住原始 zip 内的路径：导出时可以原样打包（视频/故事板/音效都不丢）
+          app.oszEntries = app.oszEntries || [];
+          app.oszEntries.push([String(entries[j][0]).replace(/\\/g, '/'), new File([entries[j][1]], name)]);
         }
         app.files.delete(key);
       } catch (err) {
@@ -184,7 +195,21 @@
       const m = document.createElement('span');
       m.className = 'm';
       m.textContent = '载入';
+      const sr = document.createElement('span');
+      sr.className = 'm';
+      sr.textContent = '';
+      // 星级：异步解析，不阻塞列表
+      (function (span, file) {
+        file.text().then(function (text) {
+          try {
+            const c = M4K.parseOsu(text);
+            const v = M4K.starrating ? M4K.starrating.estimate(c) : 0;
+            span.textContent = v ? '★ ' + v.toFixed(1) : '';
+          } catch (e) { /* 解析失败就不显示 */ }
+        }).catch(function () {});
+      })(sr, f);
       el.appendChild(t);
+      el.appendChild(sr);
       el.appendChild(m);
       el.addEventListener('click', function () { loadChartFile(f); });
       box.appendChild(el);
@@ -238,6 +263,7 @@
     }
 
     app.chart = chart;
+    app.originalChart = chart;
     app.audioBuffer = buffer;
     enterReady();
   }
@@ -276,6 +302,7 @@
     app.demoFallback = true;
     const demo = M4K.demo.build();
     app.chart = M4K.parseOsu(demo.text);
+    app.originalChart = app.chart;
     app.audioBuffer = M4K.demo.buildAudio(app.audio.ctx, demo.objects);
     enterReady();
   }
@@ -357,6 +384,7 @@
           app.autoAnalysis = analysis;
           app.autoName = 'End Like This';
           app.chart = chart;
+    app.originalChart = chart;
           app.audioBuffer = buffer;
           enterReady();
           return;
@@ -477,13 +505,26 @@
       if (!v.paused) v.pause();
       return;
     }
-    const target = Math.min(songMs / 1000, Math.max(0, d - 0.05));
-    if (Math.abs(v.currentTime - target) > 0.25) {
-      try { v.currentTime = target; } catch (e) { /* ignore */ }
+
+    const target = songMs / 1000;
+    // 视频比歌短：播完就停在最后一帧，绝不反复 seek
+    // （以前这里把 target 夹到 d-0.05，歌继续走 → 每帧都 seek → 画面黑白闪）
+    if (target >= d - 0.08) {
+      if (!v.paused) { try { v.pause(); } catch (e) { /* ignore */ } }
+      return;
+    }
+
+    const drift = Math.abs(v.currentTime - target);
+    if (drift > 0.35) {
+      const now = (typeof performance !== "undefined" ? performance.now() : Date.now());
+      if (!app.lastVideoSeek || now - app.lastVideoSeek > 400) {
+        app.lastVideoSeek = now;
+        try { v.currentTime = target; } catch (e) { /* ignore */ }
+      }
     }
     if (v.paused) {
-      const p = v.play();
-      if (p && p.catch) p.catch(function () {});
+      const pr = v.play();
+      if (pr && pr.catch) pr.catch(function () {});
     }
   }
 
@@ -552,8 +593,8 @@
     const a = app.autoAnalysis;
     if (!a) return null;
     // 手动指定 BPM：覆盖检测结果（检测错时手动改对，立刻重新对齐网格）
-    if (app.settings.bpmOverride) {
-      a.bpm = app.settings.bpmOverride;
+if (app.bpmOverride) {
+a.bpm = app.bpmOverride;   // 只对当前这首歌生效
       a.beatMs = 60000 / a.bpm;
     }
     return M4K.autochart.generate(a, {
@@ -566,6 +607,9 @@
   }
 
   async function loadAutoChart(file, difficulty) {
+    // BPM 覆盖是「这首歌」专属：换歌必须清掉，否则会拿上一首的手动值硬套
+    app.bpmOverride = 0;
+    if ($('bpmOverride')) $('bpmOverride').value = '';
     setLoading('解码音频…');
     await nextTick();
 
@@ -620,8 +664,21 @@
       return;
     }
     app.chart = chart;
+    app.originalChart = chart;
     enterReady();
   }
+
+  /** 在线歌曲：把下载到的字节包成 File，走和拖入音乐文件同一条流水线 */
+  async function loadOnlineTrack(bytes, name) {
+    const blob = new Uint8Array(bytes);
+    const safe = String(name || "online").replace(/[\\/:*?"<>|]/g, "_");
+    const file = new File([blob], safe + ".mp3", { type: "audio/mpeg" });
+    const diff = normalizeDiff($('autoDiffReady') ? $('autoDiffReady').value : 'normal');
+    await loadAutoChart(file, diff);
+  }
+  M4K.loadOnlineTrack = loadOnlineTrack;
+
+
 
   function exportOsu() {
     const chart = app.chart;
@@ -658,11 +715,28 @@
     }
   }
 
+  /** 重试：回到「准备就绪」页，而不是直接开打 */
+  function retryFromReady() {
+    if (!app.chart || !app.audioBuffer) return;
+    app.audio.stop();            // 关键：停掉刚才那首歌，否则准备页会继续响
+    app.engine = null;
+    app.lastFrame = null;
+    app.frozenSong = null;
+    app.finishingAt = 0;
+    app.keysDown = new Array(app.chart.keyCount).fill(false);
+    if (app.media.video) {
+      try { app.media.video.pause(); } catch (e) { /* ignore */ }
+    }
+    enterReady();
+  }
+
   function regenerateAuto(difficulty) {
+    difficulty = normalizeDiff(difficulty);
     if (!app.autoAnalysis) return;
     const chart = buildAutoChart(difficulty);
     if (!chart || !chart.notes.length) return;
     app.chart = chart;
+    app.originalChart = chart;
     enterReady();
   }
 
@@ -671,6 +745,26 @@
     const meta = chart.meta;
     const holdCount = chart.notes.filter(function (n) { return n.isHold; }).length;
     const dur = app.audioBuffer ? app.audioBuffer.duration : 0;
+
+    // 非 4K 谱面可以一键转成 4K
+    (function updateConvertRow() {
+      const row = $('convertRow');
+      if (!row) return;
+      const btn = $('btnConvert');
+      const hint = $('convertHint');
+      const converted = !!chart._converted4k;
+      const src = converted ? chart._sourceKeys : chart.keyCount;
+      const canExport = chart.keyCount === 4 && (converted || !!chart.auto);
+      const expBtn = $('btnExport4k');
+      if (expBtn) expBtn.style.display = canExport ? '' : 'none';
+      const needConvert = chart.keyCount !== 4 && !converted;
+      if (!needConvert && !converted && !canExport) { row.style.display = 'none'; return; }
+      row.style.display = '';
+      btn.style.display = needConvert ? '' : 'none';
+      if (converted) { btn.style.display = 'none'; hint.textContent = '已从 ' + src + 'K 转成 4K'; }
+      else if (needConvert) { hint.textContent = '原谱是 ' + src + 'K'; }
+      else { hint.textContent = ''; }
+    })();
 
     $('readyTitle').textContent = meta.title || '未命名';
     $('readyMeta').textContent = (meta.artist ? meta.artist + ' · ' : '') + (meta.version || '') +
@@ -681,6 +775,7 @@
     stats.innerHTML = '';
     const rows = [
       ['键数', chart.keyCount + 'K'],
+      ['星级', (M4K.starrating ? M4K.starrating.estimate(chart).toFixed(1) : '—') + ' ★（估算）'],
       ['音符', String(chart.notes.length)],
       ['长条', String(holdCount)],
       ['时长', formatTime(dur)],
@@ -709,8 +804,21 @@
     app.keyCodes = keyCodesFor(chart.keyCount);
     const autoRow = $('autoRow');
     if (autoRow) autoRow.classList.toggle('hidden', !chart.auto);
-    if (chart.auto) $('autoDiffReady').value = chart.auto.difficulty;
+if (chart.auto) $('autoDiffReady').value = normalizeDiff(chart.auto.difficulty);
     setupMedia();
+
+    // 从结算/暂停回到准备页时，别让上一首继续播
+    if (app.state !== 'playing' && app.audio && app.audio.source) {
+      try { app.audio.stop(); } catch (e) { /* ignore */ }
+    }
+
+    // 显示实际用的 BPM（有手填就显示手填值）
+    const bpmEl = $('bpmDetected');
+    if (bpmEl) {
+      const a = app.autoAnalysis;
+const used = app.bpmOverride || (a && a.bpm) || 0;
+      bpmEl.textContent = used ? ('当前 ' + (Math.round(used * 10) / 10) + ' BPM') : '';
+    }
     app.renderer.setChart(chart);
     app.state = 'ready';
     show('ready');
@@ -749,7 +857,7 @@
 
     show(null);
     app.state = 'playing';
-    app.audio.play(app.audioBuffer, 0, app.settings.offset);   // 偏移只作用于音频
+app.audio.play(app.audioBuffer, 0, 0);   // 音频永远从 t0 起播；偏移只作用于谱面时钟
   }
 
   async function pause() {
@@ -768,14 +876,14 @@
     app.lastFrame = null;
     app.state = 'playing';
     show(null);
-    syncVideo(currentSong());
+    syncVideo(app.audio.now());   // 视频对齐音乐
   }
 
   function finish() {
     $('btnHudPause').classList.add('hidden');
     app.state = 'results';
     // 结算页背后保留最后一帧画面，不要跳回开头
-    app.frozenSong = app.lastFrame ? app.lastFrame.song : app.audio.now() + app.settings.offset;
+app.frozenSong = app.lastFrame ? app.lastFrame.song : app.audio.now();
     app.audio.stop();
     if (app.media.video) {
       try { app.media.video.pause(); } catch (e) { /* ignore */ }
@@ -834,8 +942,8 @@
   function currentSong() {
     if (app.state === 'debug') return app.debugSong;
     if (app.state === 'results' && typeof app.frozenSong === 'number') return app.frozenSong;
-    if (app.state === 'playing' && app.lastFrame) return app.lastFrame.song;   // 画面时间（不含偏移）
-    if (app.audio && app.audio.source) return app.audio.now() + app.settings.offset;
+if (app.state === 'playing' && app.lastFrame) return app.lastFrame.song;   // 画面时钟 = 听到的位置
+if (app.audio && app.audio.source) return M4K.songFromHeard(app.audio.now(), app.settings.offset);
     return 0;
   }
 
@@ -958,20 +1066,19 @@
     requestAnimationFrame(loop);
 
     if (app.state === 'playing') {
-      // 自动演奏时忽略判定偏移，否则击打音会和人听到的音乐错位
-      // 判定偏移同时作用于画面与判定：玩家照着画面打，两者必须一起动
-      // 谱面时钟不含偏移：音符位置与判定永远一致，被微调的是音频出声时间
-      const song = app.audio.now();
-      app.lastFrame = { perf: now, song: song };
+      // 只有一个谱面时钟：听到的位置 − 偏移。
+      // 画面、粒子、视频、判定、按键全部用它——任何两处用不同时钟都会差出一个 offset。
+      const clock = M4K.songFromHeard(app.audio.now(), app.settings.offset);
+      app.lastFrame = { perf: now, song: clock };
 
-      autoPlayStep(song);
-      const events = app.engine.update(song);
+autoPlayStep(clock);
+const events = app.engine.update(clock);
       for (let i = 0; i < events.length; i++) {
         if (events[i].type === 'miss') app.renderer.flash(M4K.JUDGEMENTS.miss);
         else if (events[i].type === 'holdbreak') app.renderer.flash(M4K.JUDGEMENTS.miss);
       }
 
-      syncVideo(song);
+syncVideo(clock);   // 视频跟同一个时钟；offset 调对时它就等于听到的位置
       if (app.media.flv) {
         const p = app.media.flv;
         p.update(song - (app.chart.videoStart || 0));
@@ -988,10 +1095,10 @@
 
       if (app.engine.finished && !app.finishingAt) {
         const last = app.chart.notes[app.chart.notes.length - 1];
-        const endAt = last ? Math.max(last.time, last.end || 0) : song;
+const endAt = last ? Math.max(last.time, last.end || 0) : clock;
         app.finishingAt = endAt + 1200;
       }
-      if (app.finishingAt && (song > app.finishingAt || app.audio.ended())) {
+      if (app.finishingAt && (clock > app.finishingAt || app.audio.ended())) {
         finish();
       }
     }
@@ -1119,19 +1226,27 @@
     $('btnCalibApply').disabled = false;
 
     const sign = r.offset >= 0 ? '+' : '';
-    // 直接把「应用后会变成多少」写出来：
-    // 用户看到偏差 +40，而设置里变成 -40（旧值减偏差），很容易以为没生效。
     const before = app.settings.offset;
-    // 偏差是绝对值（不随上一次设置累加）：玩家晚了 224ms，就把音乐提前 224ms
-    const raw = Math.round(-r.offset);
+    // 浏览器已经上报了 outputLatency（now() 里扣过一次），这里只补剩下的差额
+    const lat = (app.audio && app.audio.latency) ? Math.round(app.audio.latency()) : 0;
+    const raw = M4K.offsetFromCalibration(r.offset, lat);
     const after = clampOffset(raw);
-    let text = '平均偏差 ' + sign + Math.round(r.offset) + ' ms（波动 ' + Math.round(r.spread) + ' ms）'
-      + '\n应用后音频偏移：' + before + ' → ' + after + ' ms'
-      + (raw !== after ? '（需 ' + raw + ' ms，超出 ±500 已截断）' : '')
-      + '\n音频偏移只移动音乐，不动音符和判定';
-    if (r.spread > 70) text += '\n波动偏大，建议重来一次';
+    const se = Math.round(r.se || 0);
+    let text = '实测敲击偏差 ' + sign + Math.round(r.offset) + ' ms'
+      + '（抖动 ' + Math.round(r.spread) + ' ms，' + r.count + ' 次）'
+      + '\n浏览器上报输出延迟 ' + lat + ' ms，只需补差额：'
+      + Math.round(Math.abs(r.offset)) + ' − ' + lat + ' = ' + Math.round(Math.abs(raw)) + ' ms'
+      + '\n判定偏移：' + before + ' → ' + after + ' ms'
+      + '（负值 = 谱面提前，抵消晚到的声音）'
+      + (raw !== after ? '\n需 ' + raw + ' ms，超出 ±500 已截断' : '');
+    // 判据用「估计误差」：8 次击打的抖动天生就大，不代表测得不准
+    if (se > 30) {
+      text += '\n这次估计误差 ±' + se + ' ms 偏大，建议重来一次（敲稳一点即可）';
+    } else {
+      text += '\n估计误差 ±' + se + ' ms，可以直接用';
+    }
     if (Math.abs(r.offset) > 250) {
-      text += '\n偏差异常大——先确认没有戴着蓝牙耳机，或者上一轮的提示音还在响';
+      text += '\n偏差异常大——先确认没戴蓝牙耳机，或者上一轮提示音还在响';
     }
     $('calibInfo').textContent = text;
   }
@@ -1149,7 +1264,7 @@
       return;
     }
     const before = app.settings.offset;
-    const next = clampOffset(before - calib.result.offset);
+    const next = M4K.offsetFromCalibration(calib.result.offset, app.audio && app.audio.latency ? app.audio.latency() : 0);
     app.settings.offset = next;
     saveSettings();
 
@@ -1162,9 +1277,9 @@
     const hint = $('readyMeta');
     if (hint) {
       const was = hint.textContent;
-      hint.textContent = was + '　|　已应用音频偏移 ' + next + ' ms（原 ' + before + '）';
+hint.textContent = was + '　|　已应用判定偏移 ' + next + ' ms（原 ' + before + '）';
       setTimeout(function () {
-        if (hint.textContent.indexOf('已应用音频偏移') >= 0) hint.textContent = was;
+        if (hint.textContent.indexOf('已应用判定偏移') >= 0) hint.textContent = was;
       }, 6000);
     }
   }
@@ -1219,6 +1334,124 @@
     }
   }
 
+  /** 画面风格：classic = 原有的 lazer 版式；void = 黑底 + 漂浮像素碎片 */
+  /** 设置面板开关 */
+  let settingsVisible = false;
+  function openSettings() {
+    settingsVisible = true;
+    const m = $('settingsModal');
+    if (m) m.classList.remove('hidden');
+  }
+  function closeSettings() {
+    settingsVisible = false;
+    const m = $('settingsModal');
+    if (m) m.classList.add('hidden');
+  }
+  function settingsOpen() { return settingsVisible; }
+
+  /** 7K/5K/6K → 4K（可还原） */
+  /** 把当前谱面导出成 .osu（4K 也能直接拖回 osu! 里玩） */
+  /** 把当前谱面导出成 .osz（osu! 直接双击导入的包：谱面 + 音频 + 背景） */
+  async function exportOsz() {
+    const chart = app.chart;
+    if (!chart) return;
+    try {
+      const enc = new TextEncoder();
+
+      // 原始 .osz 的条目（带子目录路径）：有它就把视频/故事板/音效一起原样带回
+      const entries = app.oszEntries || [];
+
+      // 音频：优先用原始条目里的路径，保证 AudioFilename 和包内文件一致
+      let audioRel = "";
+      let audioFile = null;
+      const wantAudio = (chart.audioFilename || "").split(/[\\/]/).pop().toLowerCase();
+      if (wantAudio) {
+        for (const [rel, f] of entries) {
+          if (!audioFile && rel.split("/").pop().toLowerCase() === wantAudio) { audioFile = f; audioRel = rel; }
+        }
+        if (!audioFile) {
+          const f0 = app.files.get(wantAudio);
+          if (f0) { audioFile = f0; audioRel = f0.name; }
+        }
+      }
+      if (!audioFile) {
+        for (const [rel, f] of entries) {
+          if (!audioFile && /\.(mp3|ogg|wav|m4a|flac)$/i.test(rel)) { audioFile = f; audioRel = rel; }
+        }
+        if (!audioFile) {
+          app.files.forEach(function (f, k) {
+            if (!audioFile && /\.(mp3|ogg|wav|m4a|flac)$/i.test(k)) { audioFile = f; audioRel = f.name; }
+          });
+        }
+      }
+
+      const base = ((chart.meta && (chart.meta.titleUnicode || chart.meta.title)) || "chart")
+        + (chart._converted4k ? " [4K]" : "");
+      const safeBase = base.replace(/[\\/:*?"<>|]/g, "_");
+      const osuName = safeBase + ".osu";
+
+      const text = M4K.autochart.toOsu(chart, {
+        audioFilename: audioRel || "audio.mp3",
+        eventLines: chart.eventLines || null,
+      });
+      const pack = [{ name: osuName, data: enc.encode(text) }];
+
+      if (entries.length) {
+        // 原包里的其它文件全带上（.osu 换成新的，.osb 改名对齐新谱面）
+        for (const [rel, f] of entries) {
+          const lower = rel.toLowerCase();
+          if (lower.endsWith(".osu")) continue;
+          let outName = rel;
+          // .osb 保持原名：osu! 用「Artist - Title (Creator).osb」来配对
+          try {
+            pack.push({ name: outName, data: new Uint8Array(await f.arrayBuffer()) });
+          } catch (e) { /* 单个文件读失败不影响整体 */ }
+        }
+      } else {
+        // 没有原始包（比如从音乐自动生成的谱）：至少把音频和背景带上
+        if (audioFile) pack.push({ name: audioRel || "audio.mp3", data: new Uint8Array(await audioFile.arrayBuffer()) });
+        const bgName = String(chart.background || "").split(/[\\/]/).pop();
+        if (bgName) {
+          const bgFile = app.files.get(bgName.toLowerCase());
+          if (bgFile) pack.push({ name: bgName, data: new Uint8Array(await bgFile.arrayBuffer()) });
+        }
+      }
+
+      if (!audioFile) msg("没找到音频文件，导出的 .osz 在 osu! 里会缺音频");
+
+      const blob = M4K.osz.make(pack);
+      const url = URL.createObjectURL(blob);
+      const el = document.createElement("a");
+      el.href = url;
+      el.download = safeBase + ".osz";
+      el.click();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 3000);
+    } catch (err) {
+      msg("导出失败：" + err.message);
+    }
+  }
+
+  function toggleConvert() {
+    const cur = app.chart;
+    const orig = app.originalChart || cur;
+    if (!cur || !orig) return;
+    if (cur._converted4k) {
+      app.chart = orig;
+    } else {
+      if (!orig || orig.keyCount === 4) return;
+      app.chart = M4K.CONVERT.convert(orig, { targetKeys: 4 });
+    }
+    enterReady();
+  }
+
+  /** 两种风格已合并：版式永远是 lazer，粒子层常开（像素背景下线） */
+  function applySkin() {
+    if (!app.renderer) return;
+    app.renderer.skin = 'classic';
+    app.renderer.particlesOn = true;   // 粒子层（别和粒子数组 particles 撞名）
+    app.renderer._pDirty = true;   // 重新铺粒子
+  }
+
   function setOrientationMode(mode) {
     app.settings.orientation = mode;
     saveSettings();
@@ -1250,7 +1483,7 @@
     app.keysDown[lane] = true;
     const res = app.engine.press(lane, judgeTimeForEvent(e.timeStamp));
     if (res) {
-      app.renderer.flash(res.judgement);
+      app.renderer.flash(res.judgement, lane);
       app.renderer.addHit(res.delta, res.judgement);
     }
   }
@@ -1276,12 +1509,18 @@
    * ------------------------------------------------------------------ */
   function judgeTimeForEvent(timeStamp) {
     const lf = app.lastFrame;
-    if (!lf) return app.audio.now() + app.settings.offset;
-    return lf.song + (timeStamp - lf.perf);
+if (!lf) return M4K.songFromHeard(app.audio.now(), app.settings.offset);
+return lf.song + (timeStamp - lf.perf);
   }
 
   function onKeyDown(e) {
     if (e.repeat) return;
+    // 设置面板开着时，Esc 只关面板
+    if (e.code === 'Escape' && settingsOpen()) {
+      e.preventDefault();
+      closeSettings();
+      return;
+    }
 
     if (app.state === 'calib') {
       e.preventDefault();
@@ -1435,8 +1674,8 @@
     $('btnStart').addEventListener('click', start);
     $('btnBack').addEventListener('click', function () { show('menu'); });
     $('btnResume').addEventListener('click', resume);
-    $('btnRetry').addEventListener('click', start);
-    $('btnRetry2').addEventListener('click', start);
+  $('btnRetry').addEventListener('click', retryFromReady);
+  $('btnRetry2').addEventListener('click', retryFromReady);
     $('btnQuit').addEventListener('click', quit);
     $('btnResultsBack').addEventListener('click', quit);
 
@@ -1459,14 +1698,28 @@
       const f = e.target.files && e.target.files[0];
       e.target.value = '';
       if (!f) return;
-      loadAutoChart(f, $('autoDiffMenu').value);
+    loadAutoChart(f, 'normal');   // 菜单不再选难度，进准备页再调
     });
     $('autoDiffReady').addEventListener('change', function (e) {
-      regenerateAuto(e.target.value);
+regenerateAuto(normalizeDiff(e.target.value));
     });
     $('btnExport').addEventListener('click', exportOsu);
     $('btnReport').addEventListener('click', exportReport);
     $('btnCalib').addEventListener('click', startCalibration);
+  if ($('btnConvert')) $('btnConvert').addEventListener('click', toggleConvert);
+  if ($('btnExport4k')) $('btnExport4k').addEventListener('click', exportOsz);
+  if ($('btnOnline')) $('btnOnline').addEventListener('click', function () {
+    show('online');
+    if (M4K.online && M4K.online.enter) M4K.online.enter();
+  });
+  M4K.onlineBack = function () { show('menu'); };
+
+  if ($('btnSettings')) $('btnSettings').addEventListener('click', openSettings);
+  if ($('btnSettingsReady')) $('btnSettingsReady').addEventListener('click', openSettings);
+  if ($('btnSettingsClose')) $('btnSettingsClose').addEventListener('click', closeSettings);
+  if ($('settingsModal')) $('settingsModal').addEventListener('click', function (e) {
+    if (e.target === $('settingsModal')) closeSettings();
+  });
     $('btnCalibApply').addEventListener('click', applyCalibration);
     $('btnCalibAgain').addEventListener('click', startCalibration);
     $('btnCalibCancel').addEventListener('click', endCalibration);
@@ -1492,11 +1745,28 @@
       if (app.sfxGain) app.sfxGain.gain.value = app.settings.sfxVolume / 100;
       saveSettings();
     });
+
     $('bpmOverride').addEventListener('change', function (e) {
       const v = Number(e.target.value);
-      app.settings.bpmOverride = (v >= 30 && v <= 400) ? v : 0;
-      saveSettings();
+      app.bpmOverride = (v >= 30 && v <= 400) ? v : 0;   // 只影响这首；清空=回到自动
+      e.target.value = app.bpmOverride ? app.bpmOverride : '';
+      const diff = ($('autoDiffReady') && $('autoDiffReady').value) || 'normal';
+      regenerateAuto(normalizeDiff(diff));
     });
+
+    // BPM 倍频纠正：检测到 200+ 实际是 100 的情况在音游曲里很常见
+    function nudgeBpm(factor) {
+const cur = app.bpmOverride || (app.autoAnalysis && app.autoAnalysis.bpm) || 0;
+      if (!cur) return;
+      const next = Math.round(cur * factor * 10) / 10;
+      if (next < 30 || next > 400) return;
+app.bpmOverride = next;
+      if ($('bpmOverride')) $('bpmOverride').value = next;
+      const diff = ($('autoDiffReady') && $('autoDiffReady').value) || 'normal';
+      regenerateAuto(diff);
+    }
+    if ($('btnBpmHalf')) $('btnBpmHalf').addEventListener('click', function () { nudgeBpm(0.5); });
+    if ($('btnBpmDouble')) $('btnBpmDouble').addEventListener('click', function () { nudgeBpm(2); });
     $('setDim').addEventListener('input', function (e) {
       app.settings.dim = Math.round(Number(e.target.value) || 0);
       saveSettings();
@@ -1595,7 +1865,8 @@
     $('setScroll').value = app.settings.scroll;
     $('setVolume').value = app.settings.volume;
     $('setSfx').value = app.settings.sfxVolume == null ? 130 : app.settings.sfxVolume;
-    $('bpmOverride').value = app.settings.bpmOverride ? app.settings.bpmOverride : '';
+  applySkin();
+$('bpmOverride').value = app.bpmOverride ? app.bpmOverride : '';
     $('setDim').value = app.settings.dim;
     $('setAuto').checked = !!app.settings.autoPlay;
     app.audio.setVolume(app.settings.volume / 100);
@@ -1633,7 +1904,12 @@
   function debugField() {
     const demo = M4K.demo.build();
     const chart = M4K.parseOsu(demo.text);
+          app.keyCodes = keyCodesFor(chart.keyCount);
+          applyOrientation();
+          show(null);                       // 隐藏所有面板，只留 canvas
+          app.renderer.reset();
     app.chart = chart;
+    app.originalChart = chart;
     app.engine = new M4K.Engine(chart);
     app.keyCodes = keyCodesFor(chart.keyCount);
     app.keysDown = new Array(chart.keyCount).fill(false);
@@ -1713,6 +1989,8 @@
     }
 
     const shotUrl = params.get('shot');
+
+
     if (shotUrl) sendShot(shotUrl);
 
     requestAnimationFrame(loop);
@@ -1727,8 +2005,9 @@
   window.__rhythm4kDebug = {
     calib: function () { return calib; },
     setOrientation: function (m) { return setOrientationMode(m); },
+    refreshChartList: refreshChartList,
     setupMedia: setupMedia,
     teardownMedia: teardownMedia,
-    syncVideo: function () { syncVideo(currentSong()); },
+    syncVideo: function () { syncVideo(app.audio.now()); },
   };
 })();

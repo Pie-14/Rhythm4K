@@ -65,7 +65,8 @@
     const difficulty = {};
     const timing = [];
     const notes = [];
-    const events = [];
+const events = [];
+    const eventLines = [];   // [Events] 原始行（导出时原样写回，保住视频/内联故事板）
     let section = '';
     let keyCount = 0;
 
@@ -93,6 +94,7 @@
       }
 
       if (section === 'events') {
+        if (!/^\/{2}/.test(line)) eventLines.push(line);
         const ev = parseEventLine(line);
         if (ev) events.push(ev);
         continue;
@@ -173,6 +175,7 @@
       video: video,
       videoStart: videoStart,
       events: events,
+      eventLines: eventLines,
       mode: parseInt(general.Mode, 10) || 0,
       raw: src,
     };
@@ -245,6 +248,34 @@
    * @returns {{offset:number, count:number, spread:number}}
    *   offset: 平均偏差（毫秒，正=敲晚了）；spread: 10%~90% 分位差，衡量稳定性
    */
+  /**
+   * 听到的位置 → 谱面时钟。
+   * offset 的符号按「玩家的直觉」定：
+   *   负值 = 音乐比谱面晚到（蓝牙/大延迟设备），谱面时钟要提前，把差抵消掉；
+   *   正值 = 音乐早到，谱面时钟要推后。
+   * 画面、粒子、视频、判定、按键全都用这个时钟，任何两处用不同时钟都会差一个 offset。
+   */
+  function songFromHeard(heardMs, offsetMs) {
+    const h = Number(heardMs) || 0;
+    const o = Number(offsetMs) || 0;
+    return h + o;
+  }
+
+  /**
+   * 校准结果 → 偏移值。
+   * @param {number} rOffsetMs 玩家敲击相对「预定点击时刻」的平均偏差（毫秒，正=晚）
+   * @param {number} latencyMs  当前音频输出延迟（毫秒，已包含在 now() 里）
+   * now() 报的是「耳朵听到的位置」，而实测偏差里含了设备延迟，
+   * 所以偏移要扣掉它，否则会重复补偿。
+   */
+  function offsetFromCalibration(rOffsetMs, latencyMs) {
+    // 玩家敲得越晚（r 越大），谱面越要提前 → 负值
+    const raw = (Number(latencyMs) || 0) - (Number(rOffsetMs) || 0);
+    const n2 = Math.round(raw);
+    if (!isFinite(n2)) return 0;
+    return Math.max(-500, Math.min(500, n2));
+  }
+
   function calibrationOffset(taps, t0, interval) {
     if (!taps || !taps.length || !interval) return { offset: 0, count: 0, spread: 0 };
 
@@ -257,14 +288,31 @@
     if (!deltas.length) return { offset: 0, count: 0, spread: 0 };
 
     deltas.sort(function (a, b) { return a - b; });
-    const mid = Math.floor(deltas.length / 2);
-    const offset = deltas.length % 2
+    const n = deltas.length;
+    const mid = Math.floor(n / 2);
+    const offset = n % 2
       ? deltas[mid]
       : (deltas[mid - 1] + deltas[mid]) / 2;
-    const p10 = deltas[Math.floor(deltas.length * 0.1)];
-    const p90 = deltas[Math.min(deltas.length - 1, Math.floor(deltas.length * 0.9))];
 
-    return { offset: offset, count: deltas.length, spread: p90 - p10 };
+    // spread：抖动量级（p90−p10）。8 次击打时它约等于「最大差」，只适合描述手感，
+    // 不能拿来判断「这次测得准不准」。
+    const p10 = deltas[Math.floor(n * 0.1)];
+    const p90 = deltas[Math.min(n - 1, Math.floor(n * 0.9))];
+
+    // mad：中位数绝对偏差，抗离群值
+    const devs = deltas.map(function (d) { return Math.abs(d - offset); });
+    devs.sort(function (a, b) { return a - b; });
+    const mad = devs[Math.floor(devs.length / 2)];
+
+    // se：中位数的标准误 ≈ 1.253 × MAD / √n —— 这才是「估出来的偏移能准到几毫秒」
+    const se = n > 0 ? (1.253 * mad) / Math.sqrt(n) : 0;
+
+    return {
+      offset: offset, count: n,
+      spread: p90 - p10,
+      mad: mad,
+      se: se,
+    };
   }
 
   /* ------------------------------------------------------------------ *
@@ -479,6 +527,8 @@
     gradeFor: gradeFor,
     parseOsu: parseOsu,
     calibrationOffset: calibrationOffset,
+    songFromHeard: songFromHeard,
+    offsetFromCalibration: offsetFromCalibration,
     parseHitObject: parseHitObject,
     Engine: Engine,
   };

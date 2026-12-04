@@ -6,7 +6,7 @@ param([switch]$Public)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$version = '0.4.0'
+$version = '0.5.0'
 $name = "Rhythm4K-$version"
 $dist = Join-Path $root 'dist'
 $stage = Join-Path $dist $name
@@ -20,6 +20,12 @@ New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
 # 只拷运行必需的东西
 Copy-Item (Join-Path $root 'www') -Destination $stage -Recurse
+# 开发用的调试页不进分发包
+$devFiles = @('_shot.html', '_probe.html', '_chart.js', '_online.html', '_onlinee2e.html', '_relaytest.html', '_picktest.html')
+foreach ($dev in $devFiles) {
+    $p = Join-Path $stage "www\$dev"
+    if (Test-Path $p) { Remove-Item $p -Force }
+}
 if ($Public) {
     # 公开分发/Release 用的干净包：去掉第三方音频与封面
     $audio = Join-Path $stage 'www\audio'
@@ -76,3 +82,4 @@ if ($Public) { Write-Host "(公开版：不含 www\audio)" }
 Write-Host "已生成  $zip  ($size KB)"
 Write-Host "包内文件："
 Get-ChildItem $stage | ForEach-Object { Write-Host ("  " + $_.Name) }
+

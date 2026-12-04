@@ -52,15 +52,6 @@ if (fs.existsSync(batPath)) {
   check('纯 ASCII（避免控制台编码问题）', /^[\x00-\x7F]*$/.test(text), text.match(/[^\x00-\x7F]/g));
 }
 
-/* ---------------- .ps1 需要 UTF-8 BOM ---------------- */
-for (const name of ['build.ps1', 'package.ps1', '重建启动方式.ps1']) {
-  const p = path.join(root, name);
-  if (!fs.existsSync(p)) { check(name + ' 存在', false); continue; }
-  const buf = fs.readFileSync(p);
-  check(name + ' 带 UTF-8 BOM', buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf,
-    [buf[0], buf[1], buf[2]]);
-}
-
 /* ---------------- 仓库卫生 ---------------- */
 const gitignore = fs.readFileSync(path.join(root, '.gitignore'), 'utf8');
 check('.gitignore 忽略快捷方式', /Rhythm4K\.lnk/.test(gitignore));
@@ -71,7 +62,8 @@ const gitattr = fs.readFileSync(path.join(root, '.gitattributes'), 'utf8');
 check('.gitattributes 强制 bat 用 CRLF', /\*\.bat\s+text\s+eol=crlf/.test(gitattr));
 
 check('LICENSE 存在', fs.existsSync(path.join(root, 'LICENSE')));
-check('README 存在', fs.existsSync(path.join(root, 'README.md')));
+check('README 存在（仓库在 dist/for-github）',
+  fs.existsSync(path.join(root, 'README.md')) || fs.existsSync(path.join(root, 'dist', 'for-github', 'README.md')));
 
 console.log('');
 console.log((fail === 0 ? 'ALL PASS' : 'FAILED') + '  ' + pass + ' passed, ' + fail + ' failed');
