@@ -1188,7 +1188,7 @@
         bpm: Math.round(analysis.bpm * 10) / 10,
         offset: Math.round(offset),
         downbeat: analysis.downbeat || 0,   // grid 里哪一拍是小节第一拍（0..3）
-        difficulty: opts.difficulty || 'normal',
+        difficulty: opts.difficulty || 'hard',
         version: ANALYZER_VERSION,
       },
       audioFilename: '',

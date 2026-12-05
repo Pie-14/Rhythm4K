@@ -307,7 +307,7 @@
     }
     const quick = $('onlineQuick');
     if (quick) {
-      const seeds = ['钢琴', '八音盒', '纯音乐', '电音', '动漫'];
+      const seeds = ['PRAGMATISM -RESURRECTION-', 'DESTRUCTION 3,2,1', '靈', 'NceS', '#1f1e33'];
       seeds.forEach(function (s) {
         const b = document.createElement('button');
         b.type = 'button';

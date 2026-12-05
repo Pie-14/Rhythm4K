@@ -9,8 +9,8 @@
 
   const STORE_KEY = 'rhythm4k.settings.v2';
   // 设置结构版本：改了「判定偏移」的语义就要 +1，老存档里算坏的值会被清掉
-  const SETTINGS_VERSION = 5;
-const DEFAULTS = { offset: 0, scroll: 700, volume: 85, dim: 55, orientation: 'auto', autoPlay: false, sfxVolume: 130, skin: 'classic', useLocalBeats: false,  beatServer: 'http://127.0.0.1:8737' };
+  const SETTINGS_VERSION = 6;
+const DEFAULTS = { offset: -200, scroll: 700, volume: 85, dim: 55, orientation: 'auto', autoPlay: false, sfxVolume: 130, skin: 'classic', useLocalBeats: false,  beatServer: 'http://127.0.0.1:8737' };
   const SCREENS = ['menu', 'ready', 'pause', 'results', 'loading', 'calib', 'online'];
 
   const app = {
@@ -46,12 +46,12 @@ const DEFAULTS = { offset: 0, scroll: 700, volume: 85, dim: 55, orientation: 'au
     }
     // v5：偏移符号改成「负值 = 音乐晚到」，旧存档里的同名字段含义完全不同，
     // 留着会让整片音符判早/判晚（表现为全 MISS）。所以每次语义变更都清零。
-    if ((s.settingsVersion || 1) < 5) {
-      s.offset = 0;
-      s.settingsVersion = 5;
+    if ((s.settingsVersion || 1) < 6) {
+      s.offset = -200;   // v6：默认判定偏移改成 −200ms（范围放宽到 ±500）
+      s.settingsVersion = 6;
     }
-    // 兜底：偏移不该超过 ±300，非法值直接清零（防止旧 bug 写进去的怪值）
-    if (!isFinite(s.offset) || Math.abs(s.offset) > 300) s.offset = 0;
+    // 兜底：偏移不该超过 ±500，非法值回到默认
+    if (!isFinite(s.offset) || Math.abs(s.offset) > 500) s.offset = -200;
     s.settingsVersion = SETTINGS_VERSION;
     return s;
   }
@@ -88,8 +88,20 @@ const DEFAULTS = { offset: 0, scroll: 700, volume: 85, dim: 55, orientation: 'au
    * 键位布局
    * ------------------------------------------------------------------ */
   /** 简单难度已下线（配额太少导致全压在正拍上），老存档里的 easy 统一按 normal 处理 */
+  /** 焦点在输入框里时不拦截按键（否则搜索框打不出空格） */
+  function typingInField(el) {
+    const tag = el && el.tagName ? String(el.tagName).toUpperCase() : '';
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!(el && el.isContentEditable);
+  }
+
+  /** 某个界面是否真的显示着（app.state 会和界面脱节，比如在搜索页时仍是 ready） */
+  function screenVisible(id) {
+    const el = $(id);
+    return !!el && !el.classList.contains('hidden');
+  }
+
   function normalizeDiff(v) {
-    return v === 'hard' ? 'hard' : 'normal';
+    return v === 'normal' ? 'normal' : 'hard';
   }
 
   function keyCodesFor(keyCount) {
@@ -673,7 +685,7 @@ a.bpm = app.bpmOverride;   // 只对当前这首歌生效
     const blob = new Uint8Array(bytes);
     const safe = String(name || "online").replace(/[\\/:*?"<>|]/g, "_");
     const file = new File([blob], safe + ".mp3", { type: "audio/mpeg" });
-    const diff = normalizeDiff($('autoDiffReady') ? $('autoDiffReady').value : 'normal');
+    const diff = normalizeDiff($('autoDiffReady') ? $('autoDiffReady').value : 'hard');
     await loadAutoChart(file, diff);
   }
   M4K.loadOnlineTrack = loadOnlineTrack;
@@ -821,6 +833,11 @@ const used = app.bpmOverride || (a && a.bpm) || 0;
     }
     app.renderer.setChart(chart);
     app.state = 'ready';
+    // 自动演奏是「试听」开关，每次进准备页默认关掉
+    app.settings.autoPlay = false;
+    if ($('setAuto')) $('setAuto').checked = false;
+    saveSettings();
+
     show('ready');
     $('btnStart').focus();
   }
@@ -855,9 +872,36 @@ const used = app.bpmOverride || (a && a.bpm) || 0;
       try { v.currentTime = 0; } catch (e) { /* ignore */ }
     }
 
+    fadeToGame();
     show(null);
     app.state = 'playing';
 app.audio.play(app.audioBuffer, 0, 0);   // 音频永远从 t0 起播；偏移只作用于谱面时钟
+  }
+
+  /**
+   * 亮色界面 → 游玩：盖一层同色遮罩再淡出（<1s）。
+   * 用独立遮罩而不是让面板自己淡出，是为了不改变「面板立刻隐藏」的既有状态机。
+   */
+  function fadeToGame() {
+    const veil = $('brightVeil');
+    if (!veil) return;
+    try {
+      const active = document.querySelector('.screen:not(.hidden)');
+      if (active) {
+        const cs = window.getComputedStyle(active);
+        const bg = (cs.backgroundImage && cs.backgroundImage !== 'none') ? cs.backgroundImage : cs.backgroundColor;
+        if (bg) veil.style.background = bg;
+      }
+    } catch (e) { /* 取不到样式就用默认渐变 */ }
+    veil.classList.remove('hidden');
+    veil.style.opacity = '1';
+    void veil.offsetWidth;                 // 强制重排，保证过渡真的发生
+      veil.style.opacity = '0';   // 强制重排后改 0，过渡才会真的跑
+    setTimeout(function () {
+      veil.classList.add('hidden');
+      veil.style.opacity = '';
+      veil.style.background = '';
+    }, 800);
   }
 
   async function pause() {
@@ -1127,6 +1171,9 @@ const endAt = last ? Math.max(last.time, last.end || 0) : clock;
     app.renderer.draw({
       engine: showField && app.engine ? app.engine : null,
       songTime: currentSong(),
+      // 粒子喷发用音频时钟（不含判定偏移），和声音对齐
+      audioTime: (app.state === 'playing' || app.state === 'pause') && app.audio && app.audio.source
+        ? app.audio.now() : null,
       keysDown: app.keysDown,
       scrollMs: app.settings.scroll,
       chart: app.chart,
@@ -1175,6 +1222,7 @@ const endAt = last ? Math.max(last.time, last.end || 0) : clock;
   }
 
   async function startCalibration() {
+    if (settingsOpen()) closeSettings();   // 设置层 z-index 更高，不关掉会盖住校准界面
     try {
       await app.audio.ensure();
     } catch (e) {
@@ -1539,13 +1587,13 @@ return lf.song + (timeStamp - lf.perf);
       if (app.state === 'pause') { resume(); return; }
     }
 
-    if (e.code === 'Space' && app.state === 'ready') {
+    if (e.code === 'Space' && app.state === 'ready' && screenVisible('screen-ready') && !typingInField(e.target)) {
       e.preventDefault();
       start();
       return;
     }
 
-    if (app.state === 'results' && (e.code === 'Space' || e.code === 'Enter')) {
+    if (app.state === 'results' && (e.code === 'Space' || e.code === 'Enter') && screenVisible('screen-results') && !typingInField(e.target)) {
       e.preventDefault();
       start();
       return;
@@ -1698,7 +1746,7 @@ return lf.song + (timeStamp - lf.perf);
       const f = e.target.files && e.target.files[0];
       e.target.value = '';
       if (!f) return;
-    loadAutoChart(f, 'normal');   // 菜单不再选难度，进准备页再调
+    loadAutoChart(f, 'hard');     // 菜单不再选难度，默认困难
     });
     $('autoDiffReady').addEventListener('change', function (e) {
 regenerateAuto(normalizeDiff(e.target.value));
@@ -1725,7 +1773,7 @@ regenerateAuto(normalizeDiff(e.target.value));
     $('btnCalibCancel').addEventListener('click', endCalibration);
 
     $('setOffset').addEventListener('change', function (e) {
-      app.settings.offset = Math.max(-300, Math.min(300, Math.round(Number(e.target.value) || 0)));
+      app.settings.offset = Math.max(-500, Math.min(500, Math.round(Number(e.target.value) || 0)));
       e.target.value = app.settings.offset;
       saveSettings();
     });
@@ -1750,7 +1798,7 @@ regenerateAuto(normalizeDiff(e.target.value));
       const v = Number(e.target.value);
       app.bpmOverride = (v >= 30 && v <= 400) ? v : 0;   // 只影响这首；清空=回到自动
       e.target.value = app.bpmOverride ? app.bpmOverride : '';
-      const diff = ($('autoDiffReady') && $('autoDiffReady').value) || 'normal';
+      const diff = ($('autoDiffReady') && $('autoDiffReady').value) || 'hard';
       regenerateAuto(normalizeDiff(diff));
     });
 
@@ -1762,7 +1810,7 @@ const cur = app.bpmOverride || (app.autoAnalysis && app.autoAnalysis.bpm) || 0;
       if (next < 30 || next > 400) return;
 app.bpmOverride = next;
       if ($('bpmOverride')) $('bpmOverride').value = next;
-      const diff = ($('autoDiffReady') && $('autoDiffReady').value) || 'normal';
+      const diff = ($('autoDiffReady') && $('autoDiffReady').value) || 'hard';
       regenerateAuto(diff);
     }
     if ($('btnBpmHalf')) $('btnBpmHalf').addEventListener('click', function () { nudgeBpm(0.5); });

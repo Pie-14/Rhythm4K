@@ -123,7 +123,14 @@ async function noProxy() {
 }
 
 noProxy().then(function () {
-  console.log('');
+  /* 搜索页推荐词是 osu 曲名 */
+{
+  for (const seed of ['PRAGMATISM -RESURRECTION-', 'DESTRUCTION 3,2,1', '靈', 'NceS']) {
+    check('推荐词包含 ' + seed, onlineSrc.includes(seed));
+  }
+}
+
+console.log('');
   console.log((fail === 0 ? 'ALL PASS' : 'FAILED') + '  ' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail === 0 ? 0 : 1);
 }).catch(function (e) {

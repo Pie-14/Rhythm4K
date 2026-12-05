@@ -82,6 +82,8 @@ const DOT_COLORS = ['#F8F848', '#F89818', '#F84088', '#F858F8'];
       this.W = W;
       this.H = H;
       this.songTime = 0;
+      this.audioTime = 0;
+      this._hasAudioTime = false;
       this.pxPerMs = 1.3;
       this.judgeFx = null;
       this.comboPunch = 0;
@@ -284,6 +286,9 @@ this.noteInset = 0; // 音符与轨道同宽
       const ctx = this.ctx;
       const now = performance.now();
       this.songTime = state.songTime || 0;
+      // 喷发粒子跟的是「音频时钟」，不跟判定偏移——否则调判定会带着特效一起漂
+      this._hasAudioTime = (typeof state.audioTime === 'number');
+      this.audioTime = this._hasAudioTime ? state.audioTime : this.songTime;
       this.pxPerMs = (this.judgeY + 70) / Math.max(120, state.scrollMs || 700);
 
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -414,7 +419,8 @@ this.noteInset = 0; // 音符与轨道同宽
       if (!notes || !notes.length) return;
       const info = this.barOriginMs();
       const barMs = info.beatMs * 4;
-      const bar = Math.floor((this.songTime - info.origin) / barMs);
+      const nowT = this._hasAudioTime ? this.audioTime : this.songTime;
+      const bar = Math.floor((nowT - info.origin) / barMs);
       if (bar === this._lastBar) return;
       this._lastBar = bar;
       if (bar < 0) return;
@@ -442,14 +448,20 @@ this.noteInset = 0; // 音符与轨道同宽
       }
     }
 
+    /** 粒子不透明度：喷发（白色）出生即最亮、随后淡出；背景粒子中段最亮 */
+    _particleAlpha(p) {
+      const k = p.life > 0 ? p.age / p.life : 1;
+      const fade = p.white ? (1 - k) : (1 - Math.abs(k - 0.5) * 1.5);
+      return Math.max(0, Math.min(1, fade)) * 0.9;
+    }
+
     _drawParticles(ctx) {
       const base = (this.hueT * 0.05) % 1;
       ctx.globalCompositeOperation = 'lighter';
       const list = this.particles.concat(this.bursts);
       for (let i = 0; i < list.length; i++) {
         const p = list[i];
-        const fade = 1 - Math.abs(p.age / p.life - 0.5) * 1.5;
-        const a = Math.max(0, Math.min(1, fade)) * 0.9;
+      const a = this._particleAlpha(p);
         if (a <= 0.02) continue;
         const x = Math.round(p.x / 4) * 4;
         const y = Math.round(p.y / 4) * 4;

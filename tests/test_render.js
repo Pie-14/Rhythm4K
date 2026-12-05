@@ -561,6 +561,55 @@ const chart = core.parseOsu(demo.text);
   check('旧实现会落在第三拍（证明测试有效）', oldOrigin !== 2000, oldOrigin);
 }
 
+/* 喷发粒子：出生即最亮，别等到生命中期才看得见 */
+{
+  const canvas = new FakeCanvas(1920, 1080);
+  const r = new globalThis.M4K.Renderer(canvas);
+  const burst = { age: 0, life: 0.8, white: true };
+  const a0 = r._particleAlpha(burst);
+  burst.age = 0.4;
+  const aMid = r._particleAlpha(burst);
+  burst.age = 0.8;
+  const aEnd = r._particleAlpha(burst);
+  check('喷发粒子出生即最亮', a0 > 0.85, a0);
+  check('喷发粒子随后淡出', aMid < a0 && aEnd <= 0.02, { a0, aMid, aEnd });
+
+  const ambient = { age: 0.4, life: 0.8, white: false };
+  check('背景粒子中段最亮', r._particleAlpha(ambient) > 0.85, r._particleAlpha(ambient));
+}
+
+/* 喷发跟音频时钟，不跟判定偏移 */
+{
+  const chart3 = {
+    keyCount: 4,
+    auto: { bpm: 120, offset: 1000, downbeat: 2 },   // 小节起点 2000ms 处（拍 500ms）
+    notes: [{ id: 0, col: 0, time: 1500, end: null, isHold: false }],
+  };
+  const canvas = new FakeCanvas(1920, 1080);
+  const r = new globalThis.M4K.Renderer(canvas);
+  r.setChart(chart3);
+  let spawned = 0;
+  r._spawnBurst = function () { spawned++; };
+
+  // 判定时钟被偏移推到 1000（还没到小节），音频时钟已到 2000
+  r._hasAudioTime = true;
+  r.songTime = 1000;
+  r.audioTime = 2000;
+  r._checkBarBurst();
+  check('喷发按音频时钟触发（不管判定偏移）', spawned === 1, spawned);
+
+  // 反过来：判定时钟到了，音频还差 1ms → 不喷
+  const r2 = new globalThis.M4K.Renderer(new FakeCanvas(1920, 1080));
+  r2.setChart(chart3);
+  let spawned2 = 0;
+  r2._spawnBurst = function () { spawned2++; };
+  r2._hasAudioTime = true;
+  r2.songTime = 2000;
+  r2.audioTime = 1999;
+  r2._checkBarBurst();
+  check('判定时钟单独到达不触发喷发', spawned2 === 0, spawned2);
+}
+
 console.log('');
 console.log((fail === 0 ? 'ALL PASS' : 'FAILED') + '  ' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail === 0 ? 0 : 1);

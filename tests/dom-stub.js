@@ -260,11 +260,11 @@ function install(htmlRelPath) {
       if (!el) throw new Error('没有这个元素：' + id);
       el.click();
     },
-    key(type, code, timeStamp) {
+    key(type, code, timeStamp, target) {
       const list = winListeners[type] || [];
       const ev = {
         code, timeStamp: timeStamp === undefined ? perf : timeStamp,
-        repeat: false, preventDefault() {}, target: globalThis.document.body,
+        repeat: false, preventDefault() {}, target: target || globalThis.document.body,
       };
       for (const fn of list.slice()) fn(ev);
       return ev;

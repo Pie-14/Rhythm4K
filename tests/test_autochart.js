@@ -713,6 +713,14 @@ check('静音生成空谱面而不是报错', !quietChart || quietChart.notes.le
   check('谱面带 auto.offset', ch && ch.auto && typeof ch.auto.offset === 'number');
 }
 
+/* 默认难度是困难 */
+{
+  const an = auto.analyze(makeTrack(22050), 22050);
+  const ch = auto.generate(an, {});
+  check('默认难度困难', ch && ch.auto && ch.auto.difficulty === 'hard',
+    ch && ch.auto && ch.auto.difficulty);
+}
+
 console.log('');
 console.log((fail === 0 ? 'ALL PASS' : 'FAILED') + '  ' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail === 0 ? 0 : 1);

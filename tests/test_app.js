@@ -41,6 +41,14 @@ function check(name, cond, extra) {
   await stub.flush(200);
 
   check('进入准备页', !stub.isHidden('screen-ready'));
+  check('默认判定偏移 −200', app.settings.offset === -200, app.settings.offset);
+  check('难度下拉默认选中困难', /value="hard" selected/.test(require('fs').readFileSync(require('path').join(__dirname, '..', 'www', 'index.html'), 'utf8')));
+  app.settings.autoPlay = true;
+  stub.el('setAuto').checked = true;
+  stub.click('btnDemo');
+  await stub.flush(200);
+  check('换歌后自动演奏复位为关', app.settings.autoPlay === false && stub.el('setAuto').checked === false,
+    { autoPlay: app.settings.autoPlay, checked: stub.el('setAuto').checked });
   check('曲名正确', stub.el('readyTitle').textContent === 'NEON OVERDRIVE', stub.el('readyTitle').textContent);
   check('谱面 4K', app.chart.keyCount === 4);
   check('生成了解码后的音频', !!app.audioBuffer && app.audioBuffer.duration > 20, app.audioBuffer && app.audioBuffer.duration);
@@ -66,10 +74,24 @@ function check(name, cond, extra) {
   }
   check('键位显示 DFJK', statText.includes('D F J K'), statText);
 
+  /* 列表刷新后回到菜单，但 app.state 仍是 ready —— 这时按空格绝不能开打 */
+  stub.key('keydown', 'Space');
+  check('菜单里按空格不会误开打', app.state === 'ready', app.state);
+
+  /* 回到准备页，再测空格开始 */
+  stub.click('btnDemo');
+  await stub.flush(200);
+  check('重新进入准备页', !stub.isHidden('screen-ready'));
+
   /* ---------- 3. 空格开始 ---------- */
   stub.key('keydown', 'Space');
   await stub.flush(30);
   check('开始后状态为 playing', app.state === 'playing', app.state);
+  // 进游玩时盖一层亮色遮罩再淡出（不阻塞状态机：面板已经隐藏）
+  check('进游玩时铺了亮色遮罩',
+    !stub.el('brightVeil').classList.contains('hidden'));
+  check('遮罩不拦事件',
+    /pointer-events:\s*none/.test(require('fs').readFileSync(require('path').join(__dirname, '..', 'www', 'css', 'style.css'), 'utf8')));
   check('所有页面已隐藏', ['menu', 'ready', 'results', 'pause'].every(s => stub.isHidden('screen-' + s)));
   check('判定引擎已建立', !!app.engine && app.engine.stats.total === app.chart.notes.length);
 
@@ -166,7 +188,7 @@ function check(name, cond, extra) {
 
   stub.el('setOffset').value = '9999';
   stub.fire('setOffset', 'change');
-  check('偏移被钳制到 300', app.settings.offset === 300, app.settings.offset);
+  check('偏移被钳制到 500', app.settings.offset === 500, app.settings.offset);
 
   /* ---------- 9. 背景图 / 视频 ---------- */
   const dbg = globalThis.__rhythm4kDebug;
@@ -303,8 +325,12 @@ function check(name, cond, extra) {
   }
 
   /* ---------- 11. 延迟校准 ---------- */
+  stub.click('btnSettings');
+  await stub.flush(5);
   stub.click('btnCalib');
   await stub.flush(150);
+  // 先从设置里点校准：弹层必须自己关掉（它的 z-index 比校准页高）
+  check('校准前先把设置弹层关掉', stub.el('settingsModal').classList.contains('hidden'));
   check('点校准后进入校准页', !stub.isHidden('screen-calib'), {
     state: app.state,
     calibHidden: stub.isHidden('screen-calib'),
